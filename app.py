@@ -1,14 +1,15 @@
-
 import streamlit as st
 import pandas as pd
 import requests
+
 from io import StringIO
+from datetime import datetime, timezone
 from supabase import create_client
 
 
-# =============================================
+# =====================================================
 # 1. PAGE CONFIGURATION
-# =============================================
+# =====================================================
 
 st.set_page_config(
     page_title="Nifty 500 Analysis",
@@ -17,9 +18,9 @@ st.set_page_config(
 )
 
 
-# =============================================
+# =====================================================
 # 2. SUPABASE CONNECTION
-# =============================================
+# =====================================================
 
 if "supabase_client" not in st.session_state:
 
@@ -33,29 +34,36 @@ if "supabase_client" not in st.session_state:
         )
 
     except Exception as error:
-
-        st.error("Supabase connection configuration is missing.")
-
-        st.info(
-            "Please check SUPABASE_URL and SUPABASE_KEY "
-            "in Streamlit App Settings → Secrets."
-        )
-
+        st.error("Supabase configuration error.")
+        st.caption(str(error))
         st.stop()
 
 
 supabase = st.session_state.supabase_client
 
 
-# =============================================
-# 3. USER AUTHENTICATION
-# =============================================
+# =====================================================
+# 3. SESSION STATE INITIALIZATION
+# =====================================================
 
-if "user" not in st.session_state:
-    st.session_state.user = None
+defaults = {
+    "user": None,
+    "universe": None,
+    "group_counts": {},
+    "analysis_status": {},
+    "priority_status": {},
+    "flash_message": None
+}
+
+for key, value in defaults.items():
+
+    if key not in st.session_state:
+        st.session_state[key] = value
 
 
-# LOGIN SCREEN
+# =====================================================
+# 4. LOGIN SYSTEM
+# =====================================================
 
 if st.session_state.user is None:
 
@@ -75,9 +83,7 @@ if st.session_state.user is None:
 
         with st.form("login_form"):
 
-            email = st.text_input(
-                "Email Address"
-            )
+            email = st.text_input("Email Address")
 
             password = st.text_input(
                 "Password",
@@ -111,35 +117,30 @@ if st.session_state.user is None:
 
                         st.session_state.user = response.user
 
-                        st.success(
-                            "Login successful!"
-                        )
+                        st.session_state.universe = None
 
                         st.rerun()
 
                     else:
 
-                        st.error(
-                            "Unable to authenticate your account."
-                        )
+                        st.error("Login unsuccessful.")
 
-                except Exception:
+                except Exception as error:
 
-                    st.error(
-                        "Login failed. Please check your "
-                        "email and password."
-                    )
+                    st.error("Login failed.")
+
+                    st.caption(str(error))
 
         st.caption(
-            "Private access to your personal Nifty 500 dashboard."
+            "Private access to your personal dashboard."
         )
 
     st.stop()
 
 
-# =============================================
-# 4. AUTHENTICATED USER INFORMATION
-# =============================================
+# =====================================================
+# 5. LOGGED-IN USER
+# =====================================================
 
 st.sidebar.title("👤 My Account")
 
@@ -158,37 +159,97 @@ if st.sidebar.button(
     finally:
 
         st.session_state.user = None
+        st.session_state.universe = None
 
-        st.session_state.pop(
-            "universe", None
-        )
-
-        st.session_state.pop(
-            "group_counts", None
-        )
-
+        st.session_state.group_counts = {}
         st.session_state.analysis_status = {}
         st.session_state.priority_status = {}
 
         st.rerun()
 
 
-# =============================================
-# 5. PAGE HEADER
-# =============================================
+# =====================================================
+# 6. DATABASE FUNCTIONS
+# =====================================================
 
-st.title("📈 Nifty 500 Analysis Terminal")
+def load_stocks_from_supabase():
 
-st.caption(
-    "Personal Technical Analysis & Stock Tracking System"
-)
+    response = (
+        supabase
+        .table("stocks")
+        .select(
+            "symbol, company_name, sector, market_cap_group"
+        )
+        .order("symbol")
+        .execute()
+    )
 
-st.divider()
+    records = response.data or []
+
+    if not records:
+        return pd.DataFrame()
+
+    df = pd.DataFrame(records)
+
+    df = df.rename(columns={
+        "symbol": "Symbol",
+        "company_name": "Company",
+        "sector": "Sector",
+        "market_cap_group": "Market Cap Group"
+    })
+
+    return df
 
 
-# =============================================
-# 6. OFFICIAL INDEX DATA SOURCES
-# =============================================
+def save_stocks_to_supabase(df):
+
+    db_df = df.rename(columns={
+        "Symbol": "symbol",
+        "Company": "company_name",
+        "Sector": "sector",
+        "Market Cap Group": "market_cap_group"
+    })
+
+    db_df = db_df[
+        [
+            "symbol",
+            "company_name",
+            "sector",
+            "market_cap_group"
+        ]
+    ].copy()
+
+    # Convert missing values into JSON-compatible nulls.
+
+    db_df = db_df.astype(object).where(
+        pd.notna(db_df),
+        None
+    )
+
+    records = db_df.to_dict(orient="records")
+
+    batch_size = 100
+
+    for i in range(0, len(records), batch_size):
+
+        batch = records[i:i + batch_size]
+
+        (
+            supabase
+            .table("stocks")
+            .upsert(
+                batch,
+                on_conflict="symbol"
+            )
+            .execute()
+        )
+
+    return len(records)
+
+
+# =====================================================
+# 7. OFFICIAL NSE DATA SOURCES
+# =====================================================
 
 URLS = {
 
@@ -216,9 +277,9 @@ HEADERS = {
 }
 
 
-# =============================================
-# 7. DATA LOADER
-# =============================================
+# =====================================================
+# 8. DOWNLOAD INDEX DATA
+# =====================================================
 
 @st.cache_data(ttl=3600)
 def download_index(url):
@@ -242,6 +303,10 @@ def download_index(url):
     return df
 
 
+# =====================================================
+# 9. IDENTIFY NSE COLUMNS
+# =====================================================
+
 def find_column(df, names):
 
     for name in names:
@@ -254,6 +319,10 @@ def find_column(df, names):
 
     return None
 
+
+# =====================================================
+# 10. PREPARE STOCK DATA
+# =====================================================
 
 def prepare_index(df):
 
@@ -275,7 +344,7 @@ def prepare_index(df):
     if symbol_col is None:
 
         raise ValueError(
-            "Symbol column not found"
+            "NSE Symbol column not found."
         )
 
     result = pd.DataFrame()
@@ -315,9 +384,9 @@ def prepare_index(df):
     return result.drop_duplicates("Symbol")
 
 
-# =============================================
-# 8. LOAD STOCK UNIVERSE
-# =============================================
+# =====================================================
+# 11. LOAD COMPLETE NIFTY 500 UNIVERSE
+# =====================================================
 
 @st.cache_data(ttl=3600)
 def load_universe():
@@ -326,35 +395,25 @@ def load_universe():
         URLS["Nifty 500"]
     )
 
-    master = prepare_index(
-        master_raw
-    )
+    master = prepare_index(master_raw)
 
     groups = {}
 
-    for index_name in [
-
+    index_names = [
         "Nifty 100",
-
         "Nifty Midcap 150",
-
         "Nifty Smallcap 250"
+    ]
 
-    ]:
+    for index_name in index_names:
 
-        try:
+        raw = download_index(
+            URLS[index_name]
+        )
 
-            raw = download_index(
-                URLS[index_name]
-            )
-
-            groups[index_name] = set(
-                prepare_index(raw)["Symbol"]
-            )
-
-        except Exception:
-
-            groups[index_name] = set()
+        groups[index_name] = set(
+            prepare_index(raw)["Symbol"]
+        )
 
     master["Market Cap Group"] = "Unclassified"
 
@@ -382,541 +441,523 @@ def load_universe():
     return master, groups
 
 
-# =============================================
-# 9. SESSION STATE
-# =============================================
+# =====================================================
+# 12. SYNCHRONIZE NSE DATA WITH SUPABASE
+# =====================================================
 
-if "analysis_status" not in st.session_state:
+def synchronize_stocks():
 
-    st.session_state.analysis_status = {}
+    with st.spinner(
+        "Downloading official NSE stock data..."
+    ):
+
+        universe, groups = load_universe()
+
+    with st.spinner(
+        "Saving stock records to Supabase..."
+    ):
+
+        saved_count = save_stocks_to_supabase(
+            universe
+        )
+
+    st.session_state.universe = universe
+
+    st.session_state.group_counts = {
+        name: len(symbols)
+        for name, symbols in groups.items()
+    }
+
+    st.session_state.flash_message = (
+        f"Successfully synchronized {saved_count} stocks with Supabase."
+    )
+
+    st.rerun()
 
 
-if "priority_status" not in st.session_state:
+# =====================================================
+# 13. LOAD EXISTING STOCKS FROM DATABASE
+# =====================================================
 
-    st.session_state.priority_status = {}
+if st.session_state.universe is None:
+
+    try:
+
+        with st.spinner(
+            "Loading your stocks from Supabase..."
+        ):
+
+            db_stocks = load_stocks_from_supabase()
+
+            st.session_state.universe = db_stocks
+
+    except Exception as error:
+
+        st.error(
+            "Unable to load stocks from Supabase."
+        )
+
+        st.warning(
+            "Check your Row Level Security policies "
+            "and authenticated user permissions."
+        )
+
+        st.code(str(error))
+
+        st.stop()
 
 
-# =============================================
-# 10. SIDEBAR NAVIGATION
-# =============================================
+# =====================================================
+# 14. NAVIGATION
+# =====================================================
 
 st.sidebar.divider()
 
 st.sidebar.title("📊 Navigation")
 
 page = st.sidebar.radio(
-
     "Select Module",
-
     [
-
         "Overview",
-
         "Stock Universe",
-
         "Stock Scanner",
-
         "Watchlists",
-
         "Chart Analysis",
-
         "Price Alerts",
-
         "Analysis History"
-
     ]
-
 )
 
 
-# =============================================
-# 11. LOAD STOCK DATA
-# =============================================
+# =====================================================
+# 15. PAGE HEADER
+# =====================================================
 
-if "universe" not in st.session_state:
+st.title("📈 Nifty 500 Analysis Terminal")
+
+st.caption(
+    "Personal Technical Analysis & Stock Tracking System"
+)
+
+st.divider()
+
+
+if st.session_state.flash_message:
+
+    st.success(
+        st.session_state.flash_message
+    )
+
+    st.session_state.flash_message = None
+
+
+df = st.session_state.universe.copy()
+
+
+# =====================================================
+# 16. EMPTY DATABASE
+# =====================================================
+
+if df.empty:
 
     st.info(
-        "Load the official Nifty index constituents to begin."
+        "Your Supabase stocks table is currently empty."
+    )
+
+    st.write(
+        "Import the official NSE Nifty 500 stock universe "
+        "to initialize your database."
     )
 
     if st.button(
-        "📥 Import Official Nifty 500 Data",
+        "📥 Import Nifty 500 and Save to Supabase",
         type="primary"
     ):
 
-        with st.spinner(
-            "Downloading official index data..."
-        ):
+        try:
 
-            try:
+            synchronize_stocks()
 
-                universe, groups = load_universe()
+        except Exception as error:
 
-                st.session_state.universe = universe
+            st.error(
+                "Stock import or database synchronization failed."
+            )
 
-                st.session_state.group_counts = {
-
-                    name: len(symbols)
-
-                    for name, symbols in groups.items()
-
-                }
-
-                st.rerun()
-
-            except Exception as error:
-
-                st.error(
-                    "Automatic import failed. "
-                    "Please retry later or check your connection."
-                )
-
-                st.caption(str(error))
+            st.code(str(error))
 
     st.caption(
-        "Source: NSE Indices official constituent CSV files."
+        "Your stock records will be stored permanently "
+        "in your existing Supabase database."
     )
 
+    st.stop()
 
-else:
 
-    df = st.session_state.universe.copy()
+# =====================================================
+# 17. OVERVIEW
+# =====================================================
 
+if page == "Overview":
 
-    # =========================================
-    # 12. OVERVIEW
-    # =========================================
+    st.subheader(
+        "Market Analysis Overview"
+    )
 
-    if page == "Overview":
+    total = len(df)
 
-        st.subheader(
-            "Market Analysis Overview"
-        )
+    analyzed = sum(
+        st.session_state.analysis_status.get(s, False)
+        for s in df["Symbol"]
+    )
 
-        total = len(df)
+    high_priority = sum(
+        v == "High"
+        for v in st.session_state.priority_status.values()
+    )
 
-        analyzed = sum(
+    c1, c2, c3, c4 = st.columns(4)
 
-            st.session_state.analysis_status.get(
-                s, False
-            )
+    c1.metric(
+        "Stock Universe",
+        total
+    )
 
-            for s in df["Symbol"]
+    c2.metric(
+        "Charts Analyzed",
+        analyzed
+    )
 
-        )
+    c3.metric(
+        "High Priority",
+        high_priority
+    )
 
-        high_priority = sum(
-
-            v == "High"
-
-            for v in st.session_state.priority_status.values()
-
-        )
-
-        c1, c2, c3, c4 = st.columns(4)
-
-        c1.metric(
-            "Stock Universe",
-            total
-        )
-
-        c2.metric(
-            "Charts Analyzed",
-            analyzed
-        )
-
-        c3.metric(
-            "High Priority",
-            high_priority
-        )
-
-        c4.metric(
-            "Remaining",
-            total - analyzed
-        )
-
-        st.divider()
-
-        st.subheader(
-            "Market Cap Distribution"
-        )
-
-        counts = df[
-            "Market Cap Group"
-        ].value_counts()
-
-        st.bar_chart(counts)
-
-        st.subheader(
-            "Analysis Progress"
-        )
-
-        if total:
-
-            progress = analyzed / total
-
-            st.progress(progress)
-
-            st.write(
-                f"{analyzed} of {total} stocks analyzed "
-                f"({progress:.1%})"
-            )
-
-        st.caption(
-            "Constituent counts and progress reflect "
-            "the data currently loaded."
-        )
-
-
-    # =========================================
-    # 13. STOCK UNIVERSE
-    # =========================================
-
-    elif page == "Stock Universe":
-
-        st.subheader(
-            "Nifty 500 Master Stock Universe"
-        )
-
-        st.caption(
-            f"Total imported stocks: {len(df)}"
-        )
-
-        search = st.text_input(
-            "🔎 Search company or NSE symbol"
-        )
-
-        cap_options = [
-
-            "All",
-
-            "Large Cap",
-
-            "Mid Cap",
-
-            "Small Cap",
-
-            "Unclassified"
-
-        ]
-
-        selected_cap = st.selectbox(
-
-            "Market Capitalization",
-
-            cap_options
-
-        )
-
-        sectors = [
-
-            "All"
-
-        ] + sorted(
-
-            df["Sector"]
-            .fillna("Not classified")
-            .unique()
-            .tolist()
-
-        )
-
-        selected_sector = st.selectbox(
-
-            "Sector / Industry",
-
-            sectors
-
-        )
-
-        analysis_filter = st.selectbox(
-
-            "Chart Analysis Status",
-
-            [
-
-                "All",
-
-                "Not Analyzed",
-
-                "Analyzed"
-
-            ]
-
-        )
-
-        filtered = df.copy()
-
-        if search:
-
-            filtered = filtered[
-
-                filtered["Symbol"].str.contains(
-
-                    search,
-
-                    case=False,
-
-                    na=False
-
-                )
-
-                |
-
-                filtered["Company"].str.contains(
-
-                    search,
-
-                    case=False,
-
-                    na=False
-
-                )
-
-            ]
-
-        if selected_cap != "All":
-
-            filtered = filtered[
-
-                filtered["Market Cap Group"]
-                == selected_cap
-
-            ]
-
-        if selected_sector != "All":
-
-            filtered = filtered[
-
-                filtered["Sector"]
-                == selected_sector
-
-            ]
-
-        filtered["Analyzed"] = filtered["Symbol"].map(
-
-            lambda s:
-
-            st.session_state.analysis_status.get(
-                s, False
-            )
-
-        )
-
-        if analysis_filter == "Analyzed":
-
-            filtered = filtered[
-                filtered["Analyzed"]
-            ]
-
-        elif analysis_filter == "Not Analyzed":
-
-            filtered = filtered[
-                ~filtered["Analyzed"]
-            ]
-
-        st.write(
-            f"Showing {len(filtered)} stocks"
-        )
-
-        st.dataframe(
-
-            filtered[
-
-                [
-
-                    "Symbol",
-
-                    "Company",
-
-                    "Sector",
-
-                    "Market Cap Group",
-
-                    "Analyzed"
-
-                ]
-
-            ],
-
-            use_container_width=True,
-
-            hide_index=True
-
-        )
-
-        st.download_button(
-
-            "⬇️ Download Filtered Stock List",
-
-            data=filtered.to_csv(
-                index=False
-            ).encode("utf-8"),
-
-            file_name="nifty500_stock_list.csv",
-
-            mime="text/csv"
-
-        )
-
-        st.divider()
-
-        st.subheader(
-            "Update Chart Completion"
-        )
-
-        symbols = filtered[
-            "Symbol"
-        ].tolist()
-
-        if symbols:
-
-            selected_symbol = st.selectbox(
-
-                "Select stock",
-
-                symbols
-
-            )
-
-            current_status = (
-                st.session_state.analysis_status.get(
-                    selected_symbol, False
-                )
-            )
-
-            new_status = st.checkbox(
-
-                "Chart analysis completed",
-
-                value=current_status
-
-            )
-
-            if st.button(
-                "Save Analysis Status"
-            ):
-
-                st.session_state.analysis_status[
-                    selected_symbol
-                ] = new_status
-
-                st.success(
-                    f"{selected_symbol} status updated."
-                )
-
-                st.rerun()
-
-        else:
-
-            st.info(
-                "No stocks match your filters."
-            )
-
-
-    # =========================================
-    # 14. STOCK SCANNER
-    # =========================================
-
-    elif page == "Stock Scanner":
-
-        st.subheader(
-            "Automated Stock Scanner"
-        )
-
-        st.info(
-
-            "Technical indicators and automatic "
-            "price scanning will be developed "
-            "in a later phase."
-
-        )
-
-
-    # =========================================
-    # 15. WATCHLISTS
-    # =========================================
-
-    elif page == "Watchlists":
-
-        st.subheader(
-            "My Watchlists"
-        )
-
-        st.info(
-
-            "Priority-based watchlists will be connected "
-            "after the analysis tracker."
-
-        )
-
-
-    # =========================================
-    # 16. CHART ANALYSIS
-    # =========================================
-
-    elif page == "Chart Analysis":
-
-        st.subheader(
-            "Manual Chart Analysis"
-        )
-
-        st.info(
-
-            "Manual support, resistance and Investing.com "
-            "chart links will be added in a later phase."
-
-        )
-
-
-    # =========================================
-    # 17. PRICE ALERTS
-    # =========================================
-
-    elif page == "Price Alerts":
-
-        st.subheader(
-            "Price Alerts"
-        )
-
-        st.info(
-
-            "Price monitoring will be connected "
-            "after the market-data engine."
-
-        )
-
-
-    # =========================================
-    # 18. ANALYSIS HISTORY
-    # =========================================
-
-    elif page == "Analysis History":
-
-        st.subheader(
-            "Analysis History"
-        )
-
-        st.info(
-
-            "Historical analysis storage will be connected "
-            "to the cloud database."
-
-        )
-
-
-    # =========================================
-    # 19. FOOTER
-    # =========================================
+    c4.metric(
+        "Remaining",
+        total - analyzed
+    )
 
     st.divider()
 
-    st.caption(
-
-        "Nifty 500 Analysis Terminal | "
-
-        "Data source: NSE Indices | "
-
-        "Market data and automation: Under development"
-
+    st.subheader(
+        "Market Cap Distribution"
     )
+
+    counts = (
+        df["Market Cap Group"]
+        .fillna("Unclassified")
+        .value_counts()
+    )
+
+    st.bar_chart(counts)
+
+    st.subheader(
+        "Analysis Progress"
+    )
+
+    if total:
+
+        progress = analyzed / total
+
+        st.progress(progress)
+
+        st.write(
+            f"{analyzed} of {total} stocks analyzed "
+            f"({progress:.1%})"
+        )
+
+    st.caption(
+        "Stock universe data is loaded from Supabase."
+    )
+
+
+# =====================================================
+# 18. STOCK UNIVERSE
+# =====================================================
+
+elif page == "Stock Universe":
+
+    st.subheader(
+        "Nifty 500 Master Stock Universe"
+    )
+
+    st.caption(
+        f"Total stocks in database: {len(df)}"
+    )
+
+    st.info(
+        "Your stock universe is connected to Supabase."
+    )
+
+    if st.button(
+        "🔄 Refresh Official NSE Data and Sync Database"
+    ):
+
+        try:
+
+            synchronize_stocks()
+
+        except Exception as error:
+
+            st.error(
+                "Synchronization failed."
+            )
+
+            st.code(str(error))
+
+    st.divider()
+
+    search = st.text_input(
+        "🔎 Search company or NSE symbol"
+    )
+
+    cap_options = [
+        "All",
+        "Large Cap",
+        "Mid Cap",
+        "Small Cap",
+        "Unclassified"
+    ]
+
+    selected_cap = st.selectbox(
+        "Market Capitalization",
+        cap_options
+    )
+
+    sectors = [
+        "All"
+    ] + sorted(
+        df["Sector"]
+        .fillna("Not classified")
+        .unique()
+        .tolist()
+    )
+
+    selected_sector = st.selectbox(
+        "Sector / Industry",
+        sectors
+    )
+
+    analysis_filter = st.selectbox(
+        "Chart Analysis Status",
+        [
+            "All",
+            "Not Analyzed",
+            "Analyzed"
+        ]
+    )
+
+    filtered = df.copy()
+
+    if search:
+
+        filtered = filtered[
+            filtered["Symbol"].str.contains(
+                search,
+                case=False,
+                na=False
+            )
+            |
+            filtered["Company"].str.contains(
+                search,
+                case=False,
+                na=False
+            )
+        ]
+
+    if selected_cap != "All":
+
+        filtered = filtered[
+            filtered["Market Cap Group"] == selected_cap
+        ]
+
+    if selected_sector != "All":
+
+        filtered = filtered[
+            filtered["Sector"] == selected_sector
+        ]
+
+    filtered["Analyzed"] = filtered["Symbol"].map(
+        lambda s:
+        st.session_state.analysis_status.get(s, False)
+    )
+
+    if analysis_filter == "Analyzed":
+
+        filtered = filtered[
+            filtered["Analyzed"]
+        ]
+
+    elif analysis_filter == "Not Analyzed":
+
+        filtered = filtered[
+            ~filtered["Analyzed"]
+        ]
+
+    st.write(
+        f"Showing {len(filtered)} stocks"
+    )
+
+    st.dataframe(
+        filtered[
+            [
+                "Symbol",
+                "Company",
+                "Sector",
+                "Market Cap Group",
+                "Analyzed"
+            ]
+        ],
+        use_container_width=True,
+        hide_index=True
+    )
+
+    st.download_button(
+        "⬇️ Download Filtered Stock List",
+        data=filtered.to_csv(
+            index=False
+        ).encode("utf-8"),
+        file_name="nifty500_stock_list.csv",
+        mime="text/csv"
+    )
+
+    st.divider()
+
+    st.subheader(
+        "Update Chart Completion"
+    )
+
+    symbols = filtered["Symbol"].tolist()
+
+    if symbols:
+
+        selected_symbol = st.selectbox(
+            "Select stock",
+            symbols
+        )
+
+        current_status = (
+            st.session_state.analysis_status.get(
+                selected_symbol,
+                False
+            )
+        )
+
+        new_status = st.checkbox(
+            "Chart analysis completed",
+            value=current_status
+        )
+
+        if st.button(
+            "Save Analysis Status"
+        ):
+
+            st.session_state.analysis_status[
+                selected_symbol
+            ] = new_status
+
+            st.success(
+                f"{selected_symbol} status updated."
+            )
+
+            st.rerun()
+
+    else:
+
+        st.info(
+            "No stocks match your filters."
+        )
+
+
+# =====================================================
+# 19. STOCK SCANNER
+# =====================================================
+
+elif page == "Stock Scanner":
+
+    st.subheader(
+        "Automated Stock Scanner"
+    )
+
+    st.info(
+        "Technical indicators and automatic price scanning "
+        "will be developed in a later phase."
+    )
+
+
+# =====================================================
+# 20. WATCHLISTS
+# =====================================================
+
+elif page == "Watchlists":
+
+    st.subheader(
+        "My Watchlists"
+    )
+
+    st.info(
+        "Priority-based watchlists will be connected "
+        "in a later development phase."
+    )
+
+
+# =====================================================
+# 21. CHART ANALYSIS
+# =====================================================
+
+elif page == "Chart Analysis":
+
+    st.subheader(
+        "Manual Chart Analysis"
+    )
+
+    st.info(
+        "Manual support, resistance and chart links "
+        "will be added in a later development phase."
+    )
+
+
+# =====================================================
+# 22. PRICE ALERTS
+# =====================================================
+
+elif page == "Price Alerts":
+
+    st.subheader(
+        "Price Alerts"
+    )
+
+    st.info(
+        "Price monitoring will be connected "
+        "after the market-data engine."
+    )
+
+
+# =====================================================
+# 23. ANALYSIS HISTORY
+# =====================================================
+
+elif page == "Analysis History":
+
+    st.subheader(
+        "Analysis History"
+    )
+
+    st.info(
+        "Historical analysis storage will be "
+        "connected in a later development phase."
+    )
+
+
+# =====================================================
+# 24. FOOTER
+# =====================================================
+
+st.divider()
+
+st.caption(
+    "Nifty 500 Analysis Terminal | "
+    "Official data source: NSE Indices | "
+    "Database: Supabase"
+)
