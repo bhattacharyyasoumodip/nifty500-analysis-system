@@ -3,24 +3,26 @@ import streamlit as st
 from supabase import create_client
 
 
-@st.cache_resource
 def get_supabase_client():
     """
-    Create and reuse the Supabase connection.
+    Create and reuse a Supabase client
+    separately for each Streamlit session.
     """
 
-    try:
-        supabase_url = st.secrets["SUPABASE_URL"]
-        supabase_key = st.secrets["SUPABASE_KEY"]
+    if "supabase_client" not in st.session_state:
 
-        client = create_client(
-            supabase_url,
-            supabase_key
-        )
+        try:
+            supabase_url = st.secrets["SUPABASE_URL"]
+            supabase_key = st.secrets["SUPABASE_KEY"]
 
-        return client
+            st.session_state.supabase_client = create_client(
+                supabase_url,
+                supabase_key
+            )
 
-    except Exception as error:
-        st.error("Supabase configuration error.")
-        st.caption(str(error))
-        st.stop()
+        except Exception as error:
+            st.error("Supabase configuration error.")
+            st.caption(str(error))
+            st.stop()
+
+    return st.session_state.supabase_client
